@@ -1255,6 +1255,16 @@ else
   no "верхний уровень не объявлен и не dev-only:$undeclared"
 fi
 
+# 32b. Пустые каталоги шаблона: git их не хранит, поэтому в свежем клоне
+# CHANGES/ и PLANS/_archive/ не появляются, и `ops-init.sh` падает на первом
+# же журнале. Ловится только у того, кто клонировал: значит проверять здесь.
+empty_dirs="$(find "$HERE/harness/_skeleton" -type d -empty 2>/dev/null | head -5)"
+if [ -z "$empty_dirs" ]; then
+  ok "в шаблоне нет пустых каталогов (пустые держит .gitkeep)"
+else
+  no "пустые каталоги шаблона git не сохранит: $(printf '%s' "$empty_dirs" | tr '\n' ' ')"
+fi
+
 # 33. манифест непустой: пустой distribution_owned включает легаси-режим
 # «всё верхнее дерево наше», при котором update заменяет каталоги целиком.
 n_declared="$(printf '%s\n' "$declared" | grep -c . || true)"

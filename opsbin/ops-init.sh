@@ -23,6 +23,9 @@ for f in "$DATA"/* "$DATA"/.[!.]*; do
 done
 
 cp -R "$HERE/harness/_skeleton/." "$DATA/"
+# .gitkeep держит пустые каталоги шаблона в git (CHANGES/, PLANS/_archive/);
+# в инстансе они не нужны.
+find "$DATA" -name .gitkeep -type f -delete 2>/dev/null || true
 cp "$HERE/AGENTS.md" "$DATA/AGENTS.md"
 cp -R "$HERE/harness/_templates" "$DATA/_templates"
 cp -R "$HERE/harness/RUNBOOKS" "$DATA/RUNBOOKS"
