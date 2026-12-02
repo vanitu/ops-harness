@@ -1,0 +1,153 @@
+#!/bin/sh
+# ops-ssh (macOS, режим «компромисс») — единственная дверь к целевым машинам.
+#
+# Отличается от linux-варианта (opsnet + sudo) тем, что ключ остаётся у
+# пользователя агента. Замок здесь один: хост обязан быть карточкой в
+# ASSETS/hosts инстанса, иначе вызов отклоняется. Это правило «только из
+# списка», а не защита ключа — ключ, как и раньше, читается агентом.
+#
+#   ops-ssh host-01 'hostname'
+#   ops-ssh -p 43563 vps-01 'hostname'            # нестандартный порт, разово
+#   ops-ssh -u root -p 43563 vps-01 'hostname'    # другой логин на цели
+#   ops-ssh 10.0.0.50 'powershell -NoProfile -Command "Get-Date"'
+#
+# Порт: флаг -p → поле port: карточки → 22. ~/.ssh/config порт намеренно не
+# читается: адрес и порт машины — данные инстанса, а не привычка на машине
+# агента. Иначе один и тот же вызов ходит по-разному с мака и с ноутбука, и
+# «почему не пускает» ищется не там.
+#
+# Чего здесь нет и почему: -o не даётся (ProxyCommand/LocalCommand — выход
+# из-под замка списка хостов), -i тоже (подмена ключа); отдельный ключ машины
+# задаётся полем key: в карточке.
+#
+# Переменные: OPS_DATA (инстанс), OPS_SSH_KEY (ключ), OPS_SSH_USER (логин).
+set -eu
+
+OPS="${OPS_DATA:-$HOME/.hermes/profiles/family-devops/ops}"
+KEY="${OPS_SSH_KEY:-${OPS_KEYS_DIR:-$HOME/.ops-keys}/fleet.key}"
+REMOTE_USER="${OPS_SSH_USER:-svc_ops}"
+
+usage() {
+  cat <<'EOF' >&2
+usage: ops-ssh [-p <порт>] [-u <логин>] <host|asset-id> <команда...>
+
+  -p, --port <N>     порт ssh, 1-65535; по умолчанию port: карточки, иначе 22
+  -u, --user <имя>   логин на цели; по умолчанию OPS_SSH_USER или svc_ops
+  -h, --help         эта справка
+
+Параметры идут до хоста. Порт, логин и ключ берутся из карточки актива:
+address:, port:, key:. Хоста нет в ASSETS/hosts — вызов отклоняется.
+EOF
+}
+
+# порт: только число 1-65535, иначе ssh уйдёт на мусор и ответит непонятным
+check_port() {
+  case "${1:-}" in
+    ''|*[!0-9]*) echo "ops-ssh: порт должен быть числом 1-65535, получено: '${1:-}'" >&2; exit 2 ;;
+  esac
+  if [ "$1" -lt 1 ] || [ "$1" -gt 65535 ]; then
+    echo "ops-ssh: порт вне диапазона 1-65535: $1" >&2
+    exit 2
+  fi
+}
+
+PORT=""
+PORT_FROM_FLAG=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -p|--port)
+      [ $# -ge 2 ] || { echo "ops-ssh: -p требует значение" >&2; usage; exit 2; }
+      PORT="$2"; PORT_FROM_FLAG=1; shift 2 ;;
+    -u|--user)
+      [ $# -ge 2 ] || { echo "ops-ssh: -u требует значение" >&2; usage; exit 2; }
+      REMOTE_USER="$2"; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    --) shift; break ;;
+    -*) echo "ops-ssh: неизвестный параметр: $1" >&2; usage; exit 2 ;;
+    *) break ;;
+  esac
+done
+
+if [ $# -lt 2 ]; then
+  usage
+  exit 2
+fi
+
+target="$1"; shift
+
+[ -d "$OPS/ASSETS/hosts" ] || {
+  echo "ops-ssh: нет каталога $OPS/ASSETS/hosts (OPS_DATA=$OPS)" >&2
+  exit 2
+}
+
+addr=""; transport=""; found=0; perkey=""; card_port=""
+
+# значение поля YAML-шапки: без кавычек, хвостового комментария и пробелов
+field() { # <файл> <поле>
+  sed -n "s/^$2:[[:space:]]*//p" "$1" | head -1 \
+    | sed 's/[[:space:]]#.*$//' | sed -e "s/[\"']//g" -e 's/[[:space:]]*$//'
+}
+
+for card in "$OPS/ASSETS/hosts"/*.md; do
+  [ -e "$card" ] || continue
+  case "$(basename "$card")" in .*) continue;; esac
+  c_addr=$(field "$card" address)
+  c_id=$(field "$card" id)
+  c_tr=$(field "$card" transport)
+  c_key=$(field "$card" key)
+  # port: читается по тем же правилам — шаблон пишет `port: ""   # …`, и без
+  # срезки хвоста значение превратилось бы в мусор
+  c_port=$(field "$card" port)
+
+  if [ -n "$c_addr" ] && { [ "$target" = "$c_addr" ] || { [ -n "$c_id" ] && [ "$target" = "$c_id" ]; }; }; then
+    addr="$c_addr"; transport="$c_tr"; perkey="$c_key"; card_port="$c_port"; found=1; break
+  fi
+done
+
+if [ "$found" -ne 1 ]; then
+  echo "ops-ssh: хост не найден в ASSETS/hosts: $target" >&2
+  echo "ops-ssh: сначала карточка актива, потом доступ" >&2
+  exit 2
+fi
+
+# Ключ: по умолчанию один на парк (~/.ops-keys/fleet.key). Поле key: в карточке —
+# исключение для отдельной машины; нет поля — идём ключом парка.
+if [ -n "$perkey" ]; then
+  case "$perkey" in
+    /*) KEY_PATH="$perkey" ;;
+    *)  KEY_PATH="${OPS_KEYS_DIR:-$HOME/.ops-keys}/$perkey" ;;
+  esac
+  if [ ! -r "$KEY_PATH" ]; then
+    echo "ops-ssh: в карточке key: $perkey, но файла нет: $KEY_PATH" >&2
+    echo "ops-ssh: сделать ключ — ops-keygen.sh $target" >&2
+    exit 2
+  fi
+else
+  KEY_PATH="$KEY"
+fi
+
+if [ "$transport" = "local" ]; then
+  echo "ops-ssh: $target помечен как local — работай локальными командами, ssh не нужен" >&2
+  exit 2
+fi
+
+if [ ! -r "$KEY_PATH" ]; then
+  echo "ops-ssh: ключ не читается: $KEY_PATH" >&2
+  exit 2
+fi
+
+# Порт: флаг старше карточки. Значение по умолчанию — 22, и оно передаётся
+# явно: иначе порт приезжал бы из ~/.ssh/config и разный на разных машинах.
+if [ "$PORT_FROM_FLAG" -eq 1 ]; then
+  port="$PORT"
+else
+  port="$card_port"
+fi
+[ -n "$port" ] || port=22
+check_port "$port"
+
+exec ssh -i "$KEY_PATH" \
+  -p "$port" \
+  -o BatchMode=yes -o IdentitiesOnly=yes \
+  -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 \
+  "$REMOTE_USER@$addr" "$@"

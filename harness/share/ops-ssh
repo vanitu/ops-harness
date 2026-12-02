@@ -1,0 +1,79 @@
+#!/bin/sh
+# ops-ssh — единственная дверь к целевым машинам.
+#
+# Ключ лежит у отдельного пользователя (opsnet) и агенту не читается. Скрипт
+# запускается от имени этого пользователя через sudo и разрешает только хосты
+# из /var/lib/opsnet/allowed-hosts.
+#
+#   sudo -u opsnet /usr/local/bin/ops-ssh kassa-01 'systemctl status cash'
+#   sudo -u opsnet /usr/local/bin/ops-ssh -p 43563 vps-01 'hostname'
+#   sudo -u opsnet /usr/local/bin/ops-ssh -u root -p 43563 vps-01 'hostname'
+#
+# Порт и логин по умолчанию берутся из ssh config в каталоге ключа, который
+# собирает ops-access-init.sh (из ASSETS/hosts инстанса). Флаги — для разового
+# вызова, когда порт сменился только что и карточку ещё не обновили.
+#
+# Чего здесь нет и почему: -o не даётся (ProxyCommand/LocalCommand — выход
+# из-под замка списка хостов и за пределы строки sudoers), -i тоже (ключ парка
+# у opsnet один, подменять его агенту нечего).
+set -eu
+
+CFG=/var/lib/opsnet/.ssh/config
+ALLOWED=/var/lib/opsnet/allowed-hosts
+
+usage() {
+  cat <<'EOF' >&2
+usage: ops-ssh [-p <порт>] [-u <логин>] <host> <команда...>
+
+  -p, --port <N>     порт ssh, 1-65535; без флага — Port из config (/var/lib/opsnet/.ssh/config)
+  -u, --user <имя>   логин на цели; без флага — User из config
+  -h, --help         эта справка
+
+Хосты, которых нет в allowed-hosts, отклоняются. Параметры идут до хоста.
+EOF
+}
+
+check_port() {
+  case "${1:-}" in
+    ''|*[!0-9]*) echo "ops-ssh: порт должен быть числом 1-65535, получено: '${1:-}'" >&2; exit 2 ;;
+  esac
+  if [ "$1" -lt 1 ] || [ "$1" -gt 65535 ]; then
+    echo "ops-ssh: порт вне диапазона 1-65535: $1" >&2
+    exit 2
+  fi
+}
+
+PORT=""; REMOTE=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -p|--port)
+      [ $# -ge 2 ] || { echo "ops-ssh: -p требует значение" >&2; usage; exit 2; }
+      PORT="$2"; shift 2 ;;
+    -u|--user)
+      [ $# -ge 2 ] || { echo "ops-ssh: -u требует значение" >&2; usage; exit 2; }
+      REMOTE="$2"; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    --) shift; break ;;
+    -*) echo "ops-ssh: неизвестный параметр: $1" >&2; usage; exit 2 ;;
+    *) break ;;
+  esac
+done
+
+[ $# -ge 1 ] || { usage; exit 2; }
+host="$1"; shift
+[ -n "$PORT" ] && check_port "$PORT"
+
+grep -qxF -- "$host" "$ALLOWED" 2>/dev/null || {
+  logger -t ops-ssh -p auth.warning "DENY host: $host" 2>/dev/null || true
+  echo "host not allowed: $host" >&2
+  exit 2
+}
+
+# ssh ждёт «опции … хост команда», а у нас в "$@" уже «хост команда» — поэтому
+# опции вставляются в начало; -l и -p идут раньше базовых, порядок не важен.
+if [ -n "$REMOTE" ]; then set -- -l "$REMOTE" "$@"; fi
+if [ -n "$PORT" ]; then set -- -p "$PORT" "$@"; fi
+set -- -F "$CFG" -o BatchMode=yes -o IdentitiesOnly=yes \
+  -o StrictHostKeyChecking=yes "$@"
+
+exec /usr/bin/ssh "$@"

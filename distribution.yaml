@@ -1,0 +1,22 @@
+name: ops-harness
+version: 0.18.0
+description: "Контур внутреннего администратора: дерево активов, люди, инциденты,
+  сроки, бэкапы, поставщики, планы и отчёты — плюс правила, проверки (панель
+  CHECKS/_results) и навык агента. Ставится как профиль Hermes одной командой;
+  данные инстанса живут в ops/ внутри профиля и дистрибутивом не управляются."
+hermes_requires: ">=0.21.0"
+author: ops-harness contributors
+license: MIT
+distribution_owned:
+  - distribution.yaml
+  - SOUL.md
+  - VERSION
+  - SCHEMA.md
+  - AGENTS.md
+  - MANIFEST.sha256
+  - opsbin
+  - harness
+  - schema
+  - scripts
+  - skills/system/sysadmin-ops-repo
+  - cron/jobs.json

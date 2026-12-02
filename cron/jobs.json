@@ -1,0 +1,32 @@
+{
+  "jobs": [
+    {
+      "id": "a7c0ffee0001",
+      "name": "ops-check утром",
+      "prompt": "Утренний прогон панели контура: opsbin/ops-check.sh по инстансу ops/. Молчит, когда всё зелёное; печатает FAIL, сроки и инциденты. Доставка по умолчанию локальная — поменяй на свой чат, если нужен отчёт в мессенджер.",
+      "skills": [],
+      "skill": null,
+      "model": null,
+      "provider": null,
+      "base_url": null,
+      "script": "ops-check-wrapper.sh",
+      "no_agent": true,
+      "monitor_script": null,
+      "monitor_url": null,
+      "context_from": null,
+      "schedule": {
+        "kind": "cron",
+        "expr": "15 8 * * *",
+        "display": "every day at 08:15"
+      },
+      "schedule_display": "every day at 08:15",
+      "repeat": {
+        "times": null
+      },
+      "deliver": "local",
+      "enabled_toolsets": null,
+      "workdir": null
+    }
+  ],
+  "updated_at": "2026-11-07T00:00:00+03:00"
+}
